@@ -1,7 +1,7 @@
 """BundesLens public season-snapshot ETL. Run from the repository root.
 Sources are recorded below. Archived files are cached for reproducibility.
 """
-import csv, io, json, re, time, unicodedata, zipfile, urllib.request as http
+import csv, io, json, os, re, time, unicodedata, zipfile, urllib.request as http
 from pathlib import Path
 from collections import defaultdict, Counter
 from datetime import date, datetime
@@ -10,9 +10,9 @@ import pandas as pd
 CACHE=Path('analysis/.cache');CACHE.mkdir(parents=True,exist_ok=True)
 OUT=Path('public/data');OUT.mkdir(parents=True,exist_ok=True)
 
-def fetch(url,path):
+def fetch(url,path,refresh=False):
     path=Path(path)
-    if path.exists(): return path.read_bytes()
+    if path.exists() and not refresh: return path.read_bytes()
     data=http.urlopen(http.Request(url,headers={'User-Agent':'BundesLens/1.0 public research'}),timeout=50).read();path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data);return data
 
 def norm(s):return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',str(s).lower()).encode('ascii','ignore').decode())
@@ -20,6 +20,17 @@ def norm(s):return re.sub(r'[^a-z0-9]','',unicodedata.normalize('NFKD',str(s).lo
 CLUBS=[('Bayern Munich','Bayern München','FCB',132,'FC Bayern München|Bayern Munich'),('Leverkusen','Bayer Leverkusen','B04',131,'Bayer 04 Leverkusen|Bayer Leverkusen'),('Dortmund','Borussia Dortmund','BVB',124,'Borussia Dortmund'),('Ein Frankfurt','Eintracht Frankfurt','SGE',125,'Eintracht Frankfurt|Eint Frankfurt'),('RB Leipzig','RB Leipzig','RBL',11420,'RasenBallsport Leipzig'),('Stuttgart','VfB Stuttgart','VFB',134,'VfB Stuttgart'),('Freiburg','SC Freiburg','SCF',126,'SC Freiburg'),('Mainz','Mainz 05','M05',2950,'1. FSV Mainz 05|Mainz 05'),("M'gladbach",'Borussia M’gladbach','BMG',268,'Borussia Mönchengladbach|Borussia M.Gladbach|Gladbach'),('Wolfsburg','VfL Wolfsburg','WOB',138,'VfL Wolfsburg'),('Union Berlin','Union Berlin','FCU',598,'1. FC Union Berlin'),('Hoffenheim','TSG Hoffenheim','TSG',7911,'TSG Hoffenheim'),('Augsburg','FC Augsburg','FCA',3841,'FC Augsburg'),('Werder Bremen','Werder Bremen','SVW',137,'SV Werder Bremen'),('Bochum','VfL Bochum','BOC',121,'VfL Bochum'),('Heidenheim','1. FC Heidenheim','FCH',6418,'1. FC Heidenheim 1846|FC Heidenheim'),('St Pauli','FC St. Pauli','STP',270,'FC St. Pauli|St. Pauli'),('Holstein Kiel','Holstein Kiel','KSV',7884,'Holstein Kiel'),('FC Koln','1. FC Köln','KOE',122,'1. FC Köln|FC Cologne|Köln'),('Darmstadt','Darmstadt 98','D98',3812,'SV Darmstadt 98|Darmstadt 98'),('Hamburg','Hamburger SV','HSV',127,'Hamburger SV'),('Elversberg','SV Elversberg','ELV',10388,'SV 07 Elversberg'),('Paderborn','SC Paderborn','SCP',3307,'SC Paderborn 07'),('Schalke 04','Schalke 04','S04',133,'FC Schalke 04')]
 CLUBS.extend([('Hertha','Hertha BSC','BSC',129,'Hertha Berlin|Hertha BSC Berlin'),('Bielefeld','Arminia Bielefeld','DSC',2506,'DSC Arminia Bielefeld'),('Greuther Furth','SpVgg Greuther Fürth','SGF',3070,'Greuther Fuerth|SpVgg Greuther Fürth')])
 ALIASES={norm(v):r[0] for r in CLUBS for v in [r[0],r[1],r[2],*r[4].split('|')]}
+ALIASES.update({norm(alias):canonical for canonical,values in {
+    'Hannover 96':['Hannover'],
+    'Dynamo Dresden':['SG Dynamo Dresden','Dresden'],
+    'Fortuna Dusseldorf':['Fortuna Düsseldorf','Fortuna Duesseldorf'],
+    'Kaiserslautern':['1. FC Kaiserslautern','FC Kaiserslautern'],
+    'Nurnberg':['1. FC Nürnberg','FC Nürnberg','Nuernberg'],
+    'Karlsruhe':['Karlsruher SC'],
+    'Magdeburg':['1. FC Magdeburg','FC Magdeburg'],
+    'Preussen Munster':['SC Preußen Münster','Preußen Münster','Preussen Münster','Munster'],
+    'Braunschweig':['Eintracht Braunschweig']
+}.items() for alias in [canonical,*values]})
 def ident(s):return ALIASES.get(norm(s),s)
 
 def datasets():
@@ -97,7 +108,151 @@ def build_season(y,archive=True):
         output=dict(year=str(y),clubs=sorted(clubs,key=lambda c:c['name']),matches=season,history=history,players=p,playerSource=source,updated=max(m['date']for m in season),prevAvg=sum(m['hg']+m['ag']for m in prior)/len(prior),xgSource=xsource)
         if archive:(OUT/(str(y)+'.json')).write_text(json.dumps(output,ensure_ascii=False,separators=(',',':'),allow_nan=False))
         print(y,'verified 18 clubs, 34 complete matchdays, 306 fixtures',flush=True);return output
-def main():
+def _live_football_data(year):
+    code=f'{str(year)[-2:]}{str(year+1)[-2:]}'
+    try:
+        path=CACHE/(str(year)+'-live.csv')
+        fetch(f'https://www.football-data.co.uk/mmz4281/{code}/D1.csv',path,refresh=True)
+        frame=pd.read_csv(path,encoding='utf-8-sig',encoding_errors='replace')
+        rows={}
+        for r in frame.to_dict('records'):
+            home,away=r.get('HomeTeam'),r.get('AwayTeam')
+            if not isinstance(home,str) or not isinstance(away,str):continue
+            try: hg,ag=int(r['FTHG']),int(r['FTAG'])
+            except (TypeError,ValueError):continue
+            def number(key):
+                try:
+                    value=float(r[key])
+                    return value if pd.notna(value) else None
+                except (KeyError,TypeError,ValueError):return None
+            rows[(ident(home),ident(away))]={
+                'hg':hg,'ag':ag,
+                'hx':number('HxG'),'ax':number('AxG'),
+                'hs':number('HS'),'as':number('AS'),
+                'hst':number('HST'),'ast':number('AST')
+            }
+        print(f'Football-Data.co.uk 2026/27: {len(rows)} completed results; optional match statistics retained where published.',flush=True)
+        return rows
+    except Exception as e:
+        print('Warning: Football-Data.co.uk unavailable for 2026/27; using OpenLigaDB results and leaving missing metrics unavailable:',repr(e),flush=True)
+        return {}
+
+def _openligadb_live(year):
+    url=f'https://api.openligadb.de/getmatchdata/bl1/{year}'
+    try:
+        raw=fetch(url,CACHE/('ol'+str(year)+'-live.json'),refresh=True)
+        games=json.loads(raw)
+        if not isinstance(games,list) or not games:raise ValueError('OpenLigaDB returned no Bundesliga fixtures')
+        return games
+    except Exception as e:
+        raise RuntimeError(f'OpenLigaDB fixture/result source failed for {year}: {e}') from e
+
+def build_live_season(year=2026,archive=True):
+    if year!=2026:raise ValueError('The in-progress-season adapter currently supports 2026/27 only')
+    primary=os.getenv('BUNDESLENS_LIVE_SOURCE','openligadb').strip().lower()
+    if primary not in {'openligadb','football-data'}:
+        raise ValueError('BUNDESLENS_LIVE_SOURCE must be openligadb or football-data')
+    # OpenLigaDB provides the round and complete fixture list; Football-Data
+    # enriches completed matches, but is never required for standings. The
+    # source flag selects result precedence; OpenLigaDB remains the fixture map.
+    games=_openligadb_live(year)
+    football=_live_football_data(year)
+    known={c[0]:c for c in CLUBS}
+    names={}
+    completed=[];scheduled=[]
+    unmatched=set(football)
+    for game in games:
+        try:
+            home=ident(game['team1']['teamName']);away=ident(game['team2']['teamName'])
+            day=int(game['group']['groupOrderID'])
+            date_value=(game.get('matchDateTimeUTC') or game['matchDateTime'])[:10]
+            datetime.strptime(date_value,'%Y-%m-%d')
+        except (KeyError,TypeError,ValueError) as e:
+            raise ValueError(f'Invalid OpenLigaDB fixture record: {game!r}') from e
+        names[home]=game['team1']['teamName'];names[away]=game['team2']['teamName']
+        goals=football.get((home,away))
+        if goals:unmatched.discard((home,away))
+        final=next((r for r in game.get('matchResults',[]) if r.get('resultTypeKind')=='After90Minutes'),None)
+        openliga_result=(
+            {'hg':int(final['pointsTeam1']),'ag':int(final['pointsTeam2'])}
+            if game.get('matchIsFinished') and final is not None else None
+        )
+        result=(goals if primary=='football-data' and goals is not None else
+                openliga_result if openliga_result is not None else goals)
+        is_played=result is not None
+        if is_played:
+            stats=goals or {}
+            match={'h':home,'a':away,'hg':result['hg'],'ag':result['ag'],'date':date_value,'md':day,
+                   'hs':stats.get('hs'),'as':stats.get('as'),'hst':stats.get('hst'),'ast':stats.get('ast'),
+                   'hx':stats.get('hx'),'ax':stats.get('ax'),'scorers':[]}
+            scores=sorted(game.get('goals',[]),key=lambda e:(e.get('scoreTeam1',0)+e.get('scoreTeam2',0),e.get('matchMinute',0)))
+            counts=Counter()
+            for event in scores:
+                scorer=event.get('goalGetterName')
+                if event.get('isOwnGoal') or not scorer:continue
+                side=home if event.get('scoringTeamId')==game['team1'].get('teamId') else away
+                counts[(scorer,side)]+=1
+            match['scorers']=[[player,club,count] for (player,club),count in counts.items()]
+            completed.append(match)
+        else:
+            scheduled.append({'h':home,'a':away,'date':date_value,'md':day,'status':'scheduled'})
+    if unmatched:
+        print(f'Warning: {len(unmatched)} Football-Data result(s) had no exact OpenLigaDB fixture match; OpenLigaDB results remain included and unmatched metrics are unavailable.',flush=True)
+    clubs=[]
+    for club_id,source_name in names.items():
+        meta=known.get(club_id)
+        clubs.append({'id':club_id,'name':meta[1] if meta else source_name,'short':meta[2] if meta else ''.join(x[0] for x in source_name.split()[:3]).upper()[:3],
+                      'logo':'/crests/'+meta[2]+'.png' if meta else ''})
+    if len(clubs)!=18:raise ValueError(f'OpenLigaDB returned {len(clubs)} distinct clubs; expected 18')
+    keys=[(m['md'],m['date'],m['h'],m['a']) for m in completed+scheduled]
+    if len(keys)!=len(set(keys)):raise ValueError('OpenLigaDB returned duplicate Bundesliga fixtures')
+    if len(completed)+len(scheduled)>306:raise ValueError('OpenLigaDB returned more than 306 fixtures')
+    completed.sort(key=lambda m:(m['md'],m['date'],m['h']))
+    scheduled.sort(key=lambda m:(m['md'],m['date'],m['h']))
+    prior_path=OUT/'2025.json'
+    if not prior_path.exists():raise FileNotFoundError('public/data/2025.json is required for the documented prior-season model and history')
+    prior_doc=json.loads(prior_path.read_text(encoding='utf-8'))
+    history=[]
+    for old_year in range(2023,2026):
+        source=OUT/(str(old_year)+'.json')
+        doc=prior_doc if old_year==2025 else json.loads(source.read_text(encoding='utf-8'))
+        history.extend({k:m[k] for k in ['h','a','hg','ag','date','md']} for m in doc['matches'])
+    played_xg=sum(m['hx'] is not None and m['ax'] is not None for m in completed)
+    if played_xg<len(completed):
+        print(f'Warning: 2026/27 xG is available for {played_xg}/{len(completed)} completed matches; unavailable match values remain null.',flush=True)
+    print('Warning: no 2026/27 FBref/Understat player metrics or observed PPDA were fetched; player data is empty and PPDA is marked unavailable.',flush=True)
+    status='completed' if len(completed)==306 and not scheduled else 'in_progress'
+    xg_source=('Football-Data.co.uk HxG/AxG fields; observed values only.' if played_xg==len(completed) and completed else
+               f'Football-Data.co.uk HxG/AxG fields where published ({played_xg}/{len(completed)} completed matches); remaining values unavailable.')
+    player_source='Unavailable: 2026/27 FBref/Understat player metrics have not been fetched; no player statistics are inferred.'
+    now=datetime.now().astimezone().isoformat(timespec='seconds')
+    output={
+        'year':str(year),'status':status,'lastUpdated':now,'updated':max((m['date'] for m in completed),default=None),
+        'clubs':sorted(clubs,key=lambda c:c['name']),'matches':completed,'fixtures':scheduled,'history':history,
+        'players':[],'playerSource':player_source,'xgSource':xg_source,
+        'availability':{'xg':bool(completed) and played_xg==len(completed),'ppda':False,'players':False,'playerMetrics':False},
+        'sources':{'fixturesAndRound':'OpenLigaDB · https://api.openligadb.de/getmatchdata/bl1/2026',
+                   'results':f'{primary} results preferred when available; the other source is the fallback.',
+                   'metrics':'Football-Data.co.uk HxG/AxG only; missing values remain null. PPDA and current player metrics unavailable.',
+                   'model':'2025/26 archived predictor; promoted/limited-history clubs use neutral-shrinkage priors.'},
+        'research':prior_doc['research'],'researchSourceYear':'2025',
+        'prevAvg':sum(m['hg']+m['ag'] for m in prior_doc['matches'])/max(1,len(prior_doc['matches']))
+    }
+    if archive:
+        target=OUT/(str(year)+'.json');temporary=target.with_suffix('.json.tmp')
+        temporary.write_text(json.dumps(output,ensure_ascii=False,separators=(',',':'),allow_nan=False),encoding='utf-8')
+        temporary.replace(target)
+    print(f'{year}/{str(year+1)[-2:]}: {len(completed)} completed matches, {len(scheduled)} scheduled fixtures, {len(clubs)} clubs; xG {played_xg}/{len(completed)}, PPDA/player metrics unavailable.',flush=True)
+    return output
+
+def main(argv=None):
+    import argparse
+    parser=argparse.ArgumentParser(description='Build BundesLens season snapshots')
+    parser.add_argument('--season',type=int,help='Refresh the in-progress season (currently 2026/27)')
+    args=parser.parse_args(argv)
+    if args.season is not None:
+        build_live_season(args.season)
+        return
     datasets()
     for y in range(2021,2026):build_season(y)
 if __name__=='__main__':main()

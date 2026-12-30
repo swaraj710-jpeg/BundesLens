@@ -294,6 +294,28 @@ export function Select({
   );
 }
 export function Crest({ club, size = 24 }: { club: Club; size?: number }) {
+  const [unavailable, setUnavailable] = useState(!club.logo);
+  if (unavailable)
+    return (
+      <span
+        className="crest"
+        aria-hidden="true"
+        style={{
+          width: size,
+          height: size,
+          display: "inline-grid",
+          placeItems: "center",
+          borderRadius: "50%",
+          border: "1px solid var(--line)",
+          background: "var(--side)",
+          color: "var(--muted)",
+          fontSize: Math.max(8, size * 0.26),
+          fontWeight: 700,
+        }}
+      >
+        {club.short.slice(0, 3)}
+      </span>
+    );
   return (
     <img
       className="crest"
@@ -302,6 +324,7 @@ export function Crest({ club, size = 24 }: { club: Club; size?: number }) {
       height={size}
       alt=""
       loading="lazy"
+      onError={() => setUnavailable(true)}
     />
   );
 }

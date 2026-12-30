@@ -1,0 +1,62 @@
+name: Refresh current Bundesliga season
+
+on:
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh-current-season
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install ETL dependencies
+        run: python -m pip install -r analysis/requirements.txt
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Fetch and build 2026/27 snapshot
+        id: etl
+        shell: bash
+        run: |
+          if python etl/clean_bundesliga.py --season 2026; then
+            echo "refresh_ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Live-season source failed; existing static data will not be overwritten."
+            echo "refresh_ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validate season JSON
+        shell: bash
+        run: |
+          if [ -f public/data/2026.json ]; then
+            python -c "import json,pathlib; p=pathlib.Path('public/data/2026.json'); d=json.loads(p.read_text(encoding='utf-8')); assert d['year']=='2026' and d['status'] in ('in_progress','completed') and d['lastUpdated'] and isinstance(d['matches'],list) and isinstance(d['fixtures'],list) and len(d['clubs'])==18; print('Validated',len(d['matches']),'played matches and',len(d['fixtures']),'scheduled fixtures')"
+          else
+            echo "::warning::No 2026/27 snapshot is available yet; the app retains its 2025/26 fallback."
+          fi
+      - name: Build static site
+        run: npm run build
+      - name: Commit changed live-season data
+        shell: bash
+        run: |
+          if [ -z "$(git status --porcelain -- public/data/2026.json)" ]; then
+            echo "No live-season data changes to publish."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/2026.json
+          git commit -m "Refresh 2026/27 Bundesliga snapshot"
+          git push

@@ -45,6 +45,7 @@ export function vector(
   away: string,
   venue: number,
   form: number,
+  shrinkForLimitedHistory = false,
 ) {
   const end = matches
     .map((m) => m.date)
@@ -71,19 +72,73 @@ export function vector(
     const five = ms.slice(-5);
     const avg = (a: Match[], g: (m: Match) => number) =>
       a.reduce((s, m) => s + g(m), 0) / Math.max(1, a.length);
-    const differential = (m: Match) => (m.h === team ? 1 : -1) * (m.hx - m.ax);
+    const observed = (a: Match[], g: (m: Match) => number | null | undefined) =>
+      a.flatMap((m) => {
+        const value = g(m);
+        return typeof value === "number" && Number.isFinite(value)
+          ? [value]
+          : [];
+      });
+    const xgMatches = five.filter(
+      (m) => Number.isFinite(m.hx) && Number.isFinite(m.ax),
+    );
+    const recentXgDelta = avg(
+      xgMatches,
+      (m) => (m.h === team ? 1 : -1) * (m.hx! - m.ax!),
+    );
+    const allXg = ms.filter(
+      (m) => Number.isFinite(m.hx) && Number.isFinite(m.ax),
+    );
+    const seasonXgDelta = avg(
+      allXg,
+      (m) => (m.h === team ? 1 : -1) * (m.hx! - m.ax!),
+    );
+    const recentXgWeight = shrinkForLimitedHistory
+      ? xgMatches.length / (xgMatches.length + 5)
+      : 1;
+    const seasonXgWeight = shrinkForLimitedHistory
+      ? allXg.length / (allXg.length + 5)
+      : 1;
+    const presses = observed(five, (m) => (m.h === team ? m.hpp : m.app));
+    const pressWeight = shrinkForLimitedHistory
+      ? presses.length / (presses.length + 5)
+      : 1;
+    const quality = five.flatMap((m) => {
+      const xnp = m.h === team ? m.hnp : m.anp;
+      const shots = m.h === team ? m.hs : m.as;
+      return typeof xnp === "number" &&
+        typeof shots === "number" &&
+        shots > 0
+        ? [xnp / shots]
+        : [];
+    });
+    const qualityWeight = quality.length / (quality.length + 5);
     return [
-      (avg(five, differential) * form) / 100 +
-        avg(ms, differential) * (1 - form / 100),
-      avg(five, (m) => (m.h === team ? m.hpp : m.app) ?? 12),
+      (recentXgDelta * recentXgWeight * form +
+        seasonXgDelta * seasonXgWeight * (100 - form)) /
+        100,
+      shrinkForLimitedHistory
+          ? (presses.reduce((sum, value) => sum + value, 0) /
+              Math.max(1, presses.length)) *
+            pressWeight +
+          12 * (1 - pressWeight)
+        : avg(five, (m) => (m.h === team ? m.hpp : m.app) ?? 12),
       five.length
         ? Math.min(21, (cutoff - Date.parse(five.at(-1)!.date)) / 86400000)
         : 7,
-      five.reduce((s, m) => s + ((m.h === team ? m.hnp : m.anp) ?? 0), 0) /
-        Math.max(
-          1,
-          five.reduce((s, m) => s + (m.h === team ? m.hs : m.as), 0),
-        ),
+      shrinkForLimitedHistory
+        ? (quality.reduce((sum, value) => sum + value, 0) /
+            Math.max(1, quality.length)) *
+            qualityWeight +
+          0.1 * (1 - qualityWeight)
+        : five.reduce((s, m) => s + ((m.h === team ? m.hnp : m.anp) ?? 0), 0) /
+          Math.max(
+            1,
+            five.reduce(
+              (s, m) => s + ((m.h === team ? m.hs : m.as) ?? 0),
+              0,
+            ),
+          ),
     ];
   };
   const h = profile(home),
@@ -161,7 +216,9 @@ function distribution(
   return { scores, prob, calibrated };
 }
 export function forecast(m: Research, v: number[], mode: number, year: string) {
-  const calibration = stackCalibration[year as keyof typeof stackCalibration];
+  const calibration =
+    stackCalibration[year as keyof typeof stackCalibration] ??
+    stackCalibration["2025"];
   const { scores, prob, calibrated } = distribution(
     m.fit,
     v,

@@ -23,14 +23,15 @@ const benchmarks = [
 ];
 export function ResearchReport({ data }: { data: Season }) {
   const [expanded, setExpanded] = useState(false),
-    r = data.research;
+    r = data.research,
+    sourceYear = data.researchSourceYear ?? data.year;
   return (
     <>
       <section className="panel leakage">
         <PanelTitle
           title="Temporal leakage prevention"
           icon={<ShieldCheck size={18} />}
-          sub="Expanding-window time-series cross-validation"
+          sub={`Expanding-window time-series cross-validation · ${seasonLabel(sourceYear)} archive`}
         />
         <div className="research-copy">
           <p>
@@ -46,9 +47,10 @@ export function ResearchReport({ data }: { data: Season }) {
             <b>03 · Evaluate MD t</b>
           </div>
           <p>
-            Each of the 34 test rounds expands the training history using only
-            matchdays 1 … t−1 and earlier seasons. Results after the round’s
-            first kickoff date are excluded, including postponed fixtures.
+            Each of the 34 test rounds in the {seasonLabel(sourceYear)} model
+            archive expands the training history using only matchdays 1 … t−1
+            and earlier seasons. Results after the round’s first kickoff date
+            are excluded, including postponed fixtures.
             Rolling features, Elo, preprocessing and calibration use prior
             information only.
           </p>
@@ -131,20 +133,21 @@ export function ResearchReport({ data }: { data: Season }) {
         </div>
         <div className="chart-note">
           Supplied reference benchmarks, not measured results from this run. The
-          season’s independently measured scores appear above.
+          independently measured validation archive is shown below for{" "}
+          {seasonLabel(sourceYear)}.
         </div>
       </section>
       <section className="panel">
         <PanelTitle
           title="Probability calibration"
-          sub={`Reliability diagram · ${seasonLabel(data.year)} · ${r.heldout} held-out home-win predictions`}
+          sub={`Reliability diagram · validation archive ${seasonLabel(sourceYear)} · ${r.heldout} held-out home-win predictions`}
           icon={<ChartNoAxesCombined size={17} />}
           action={
             <button
               className="button"
               onClick={() =>
                 csv(
-                  `BundesLens-calibration-${data.year}`,
+                  `BundesLens-calibration-${data.year}-${sourceYear}`,
                   [
                     [
                       "Mean predicted home win",
@@ -155,6 +158,7 @@ export function ResearchReport({ data }: { data: Season }) {
                   ],
                   {
                     ...provenance(data, "Probability calibration"),
+                    "Validation source season": seasonLabel(sourceYear),
                     Scope: "Full-season temporal validation · MD 1–34",
                     "Held-out fixtures": r.heldout,
                     Model: "Archived 50:50 ensemble",

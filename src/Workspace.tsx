@@ -67,6 +67,7 @@ export default function Workspace() {
   const [view, setView] = useState<View>(initialView),
     [year, setYear] = useState("2025"),
     [phase, setPhase] = useState(0),
+  [hasLiveSeason, setHasLiveSeason] = useState(false),
     [theme, setTheme] = useState(
       () => localStorage.getItem("bl-theme") || "dark",
     ),
@@ -85,7 +86,26 @@ export default function Workspace() {
   const cache = useRef(new Map<string, Season>());
   const report = useRef<(() => Report) | null>(null);
   const closeModal = useCallback(() => setModal(""), []);
-  const [start, end] = ranges[phase];
+  const maxDay = Math.max(0, ...(data?.matches.map((m) => m.md) || []));
+  const phaseOptions = rangeNames
+    .map((name, index) => ({
+      index,
+      name,
+      start: ranges[index][0],
+      end: Math.min(ranges[index][1], Math.max(1, maxDay)),
+    }))
+    .filter((option) => option.index === 0 || option.start <= maxDay);
+  const activePhase = phaseOptions.find((option) => option.index === phase);
+  const [start, end] = activePhase
+    ? [activePhase.start, activePhase.end]
+    : [1, Math.max(1, maxDay)];
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetch("/data/2026.json", { method: "HEAD", signal: ctrl.signal })
+      .then((response) => setHasLiveSeason(response.ok))
+      .catch(() => setHasLiveSeason(false));
+    return () => ctrl.abort();
+  }, []);
   useEffect(() => {
     const on = () => setView(initialView());
     window.addEventListener("hashchange", on);
@@ -105,24 +125,18 @@ export default function Workspace() {
       try {
         let next = cache.current.get(year);
         if (!next) {
-          try {
-            const r = await fetch(`/api/seasons?year=${year}`, {
-              signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(7500)]),
-            });
-            if (!r.ok) throw Error("Archive mode");
-            const obj = await r.json();
-            if (!obj.matches || !obj.research) throw Error("Archive mode");
-            next = obj as Season;
-          } catch {
-            const r = await fetch(`/data/${year}.json`, {
-              signal: ctrl.signal,
-            });
-            if (!r.ok)
-              throw Error(
-                "The season archive could not be loaded. Please try again.",
-              );
-            next = (await r.json()) as Season;
+          const r = await fetch(`/data/${year}.json`, { signal: ctrl.signal });
+          if (!r.ok) {
+            if (year === "2026") {
+              setToast("2026/27 data is not available; showing 2025/26.");
+              setYear("2025");
+              return;
+            }
+            throw Error(
+              "The season archive could not be loaded. Please try again.",
+            );
           }
+          next = (await r.json()) as Season;
           next = { ...next, clubs: canonicalClubs(next.clubs) };
           cache.current.set(year, next);
         }
@@ -178,7 +192,6 @@ export default function Workspace() {
     setClub(id);
     go("teams");
   };
-  const maxDay = Math.max(0, ...(data?.matches.map((m) => m.md) || []));
   const exportCSV = () => {
     if (!data || !report.current) return;
     const active = report.current();
@@ -224,9 +237,17 @@ export default function Workspace() {
                     setLoading(true);
                     setError("");
                     setYear(v);
+                    setPhase(0);
                   }}
                 >
-                  {["2025", "2024", "2023", "2022", "2021"].map((y) => (
+                  {[
+                    ...(hasLiveSeason ? ["2026"] : []),
+                    "2025",
+                    "2024",
+                    "2023",
+                    "2022",
+                    "2021",
+                  ].map((y) => (
                     <option key={y} value={y}>
                       {seasonLabel(y)}
                     </option>
@@ -250,9 +271,9 @@ export default function Workspace() {
                     setPhase(+v);
                   }}
                 >
-                  {rangeNames.map((s, i) => (
-                    <option value={i} key={s}>
-                      {s} (MD {ranges[i][0]}–{ranges[i][1]})
+                  {phaseOptions.map((option) => (
+                    <option value={option.index} key={option.name}>
+                      {option.name} (MD {option.start}–{option.end})
                     </option>
                   ))}
                 </Select>
@@ -290,7 +311,10 @@ export default function Workspace() {
                 <ChevronRight size={11} />
                 {meta[view][0]}
                 <span className="workspace-id source-badge">
-                  Source: Football-Data.co.uk · FBref · Understat
+                  Source:{" "}
+                  {data?.year === "2026"
+                    ? "OpenLigaDB · Football-Data.co.uk"
+                    : "Football-Data.co.uk · FBref · Understat"}
                 </span>
               </div>
               <section
@@ -331,7 +355,21 @@ export default function Workspace() {
                   {data && (
                     <span className="season-state">
                       <i />
-                      {maxDay === 34 ? "Season complete" : `Matchday ${maxDay}`}
+                      {data.status === "in_progress" ? (
+                        <>
+                          In Progress
+                          {data.lastUpdated && (
+                            <>
+                              {" · Updated "}
+                              {new Date(data.lastUpdated).toLocaleDateString()}
+                            </>
+                          )}
+                        </>
+                      ) : maxDay === 34 ? (
+                        "Season complete"
+                      ) : (
+                        `Matchday ${maxDay}`
+                      )}
                     </span>
                   )}
                 </div>

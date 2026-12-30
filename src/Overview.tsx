@@ -79,6 +79,7 @@ export function Overview({
         : String(av).localeCompare(String(bv))) * (sort.desc ? -1 : 1)
     );
   });
+  const xgAvailable = data.availability?.xg ?? true;
   useReport(() => ({
     meta: {
       Venue: venue,
@@ -113,10 +114,10 @@ export function Overview({
         r.gf,
         r.ga,
         r.gd,
-        f(r.xg, 3),
-        f(r.xga, 3),
-        f(r.xpts, 3),
-        f(r.diff, 3),
+        xgAvailable ? f(r.xg, 3) : "Data pending",
+        xgAvailable ? f(r.xga, 3) : "Data pending",
+        xgAvailable ? f(r.xpts, 3) : "Data pending",
+        xgAvailable ? f(r.diff, 3) : "Data pending",
         r.pts,
         r.form.join(""),
       ]),
@@ -125,7 +126,9 @@ export function Overview({
   const palette = chartPalette(theme);
   const leader = rows[0],
     g = rows.reduce((s, r) => s + r.gf, 0),
-    x = rows.reduce((s, r) => s + r.xg, 0) / Math.max(1, matches.length);
+    x = xgAvailable
+      ? rows.reduce((s, r) => s + r.xg, 0) / Math.max(1, matches.length)
+      : 0;
   const byDay = Array.from(new Set(matches.map((m) => m.md))).sort(
     (a, b) => a - b,
   );
@@ -136,7 +139,9 @@ export function Overview({
     matches.filter((m) => m.md === d).reduce((s, m) => s + m.hg + m.ag, 0),
   );
   const xdaily = byDay.map((d) =>
-    matches.filter((m) => m.md === d).reduce((s, m) => s + m.hx + m.ax, 0),
+    matches
+      .filter((m) => m.md === d)
+      .reduce((s, m) => s + (m.hx ?? 0) + (m.ax ?? 0), 0),
   );
   const fullScorer = [...data.players].sort((a, b) => b.g - a.g)[0];
   const events = new Map<string, { club: string; goals: number }>();
@@ -355,13 +360,15 @@ export function Overview({
             Avg <Metric name="xG" value={f(x, 3)} /> / match
           </div>
           <div className="kpi-main">
-            <b>{f(x, 2)}</b>
-            <Spark values={xdaily.slice(-17)} color="#28c3d2" id="xg-spark" />
+            <b>{xgAvailable ? f(x, 2) : "Data pending"}</b>
+            {xgAvailable && (
+              <Spark values={xdaily.slice(-17)} color="#28c3d2" id="xg-spark" />
+            )}
           </div>
           <div className="kpi-foot">
             <span className="cyan">
               <ChartNoAxesCombined size={12} />
-              {f(x / 2, 2)}
+              {xgAvailable ? f(x / 2, 2) : "Data pending"}
             </span>{" "}
             per club / match
           </div>
@@ -426,9 +433,13 @@ export function Overview({
           <div className="kpi-foot">
             <span className="positive">{leader.pts} pts</span>
             <i />
-            <Metric name="xPts" value={leader.xpts}>
-              {f(leader.xpts)} xPts
-            </Metric>
+            {xgAvailable ? (
+              <Metric name="xPts" value={leader.xpts}>
+                {f(leader.xpts)} xPts
+              </Metric>
+            ) : (
+              "Data pending"
+            )}
           </div>
         </article>
       </div>
@@ -531,22 +542,38 @@ export function Overview({
                     {signed(r.gd, 0)}
                   </td>
                   <td>
-                    <Metric name="xG" value={r.xg.toFixed(3)}>
-                      {f(r.xg)}
-                    </Metric>
+                    {xgAvailable ? (
+                      <Metric name="xG" value={r.xg.toFixed(3)}>
+                        {f(r.xg)}
+                      </Metric>
+                    ) : (
+                      "Data pending"
+                    )}
                   </td>
                   <td>
-                    <Metric name="xGA" value={r.xga.toFixed(3)}>
-                      {f(r.xga)}
-                    </Metric>
+                    {xgAvailable ? (
+                      <Metric name="xGA" value={r.xga.toFixed(3)}>
+                        {f(r.xga)}
+                      </Metric>
+                    ) : (
+                      "Data pending"
+                    )}
                   </td>
                   <td>
-                    <Metric name="xPts" value={r.xpts.toFixed(3)}>
-                      {f(r.xpts)}
-                    </Metric>
+                    {xgAvailable ? (
+                      <Metric name="xPts" value={r.xpts.toFixed(3)}>
+                        {f(r.xpts)}
+                      </Metric>
+                    ) : (
+                      "Data pending"
+                    )}
                   </td>
-                  <td className={r.diff >= 0 ? "positive" : "red"}>
-                    {signed(r.diff)}
+                  <td
+                    className={
+                      xgAvailable ? (r.diff >= 0 ? "positive" : "red") : ""
+                    }
+                  >
+                    {xgAvailable ? signed(r.diff) : "Data pending"}
                   </td>
                   <td>
                     <div className="form-pills">
@@ -598,7 +625,7 @@ export function Overview({
             title="Attack vs. defense"
             icon={<Crosshair size={17} />}
             sub="Expected goals for and against, per 90 minutes"
-            action={
+            action={xgAvailable ? (
               <button
                 className="iconbtn"
                 aria-label="Expand efficiency chart"
@@ -606,18 +633,24 @@ export function Overview({
               >
                 <Maximize2 size={14} />
               </button>
-            }
+            ) : undefined}
           />
-          <Canvas
-            key={`scatter-${chartKey}`}
-            config={scatter}
-            height={220}
-            label="Club attack and defense efficiency quadrant"
-            theme={theme}
-          />
-          <div className="chart-note">
-            <Info size={12} /> Lower xGA indicates a stronger defense.
-          </div>
+          {xgAvailable ? (
+            <>
+              <Canvas
+                key={`scatter-${chartKey}`}
+                config={scatter}
+                height={220}
+                label="Club attack and defense efficiency quadrant"
+                theme={theme}
+              />
+              <div className="chart-note">
+                <Info size={12} /> Lower xGA indicates a stronger defense.
+              </div>
+            </>
+          ) : (
+            <div className="empty-state">Expected-goals data pending.</div>
+          )}
         </section>
         <section className="panel">
           <PanelTitle

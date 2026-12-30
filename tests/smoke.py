@@ -16,7 +16,17 @@ with sync_playwright() as pw:
     p.goto(origin);p.wait_for_selector('.standings');p.wait_for_timeout(550)
     assert p.get_by_label('Season',exact=True).input_value()=='2025'
     assert p.get_by_label('Matchday range',exact=True).input_value()=='0'
-    assert p.get_by_label('Season',exact=True).locator('option').all_text_contents()==['2025/26','2024/25','2023/24','2022/23','2021/22']
+    p.wait_for_function("document.querySelector('[aria-label=\"Season\"] option[value=\"2026\"]') !== null")
+    assert p.get_by_label('Season',exact=True).locator('option').all_text_contents()==['2026/27','2025/26','2024/25','2023/24','2022/23','2021/22']
+    live=json.loads(Path('public/data/2026.json').read_text())
+    p.get_by_label('Season',exact=True).select_option('2026');p.wait_for_selector('.standings')
+    assert p.locator('.season-state').inner_text().startswith('In Progress · Updated ')
+    assert p.get_by_label('Matchday range',exact=True).locator('option').all_text_contents()==['Full season (MD 1–14)','Opening phase (MD 1–10)','Mid-season (MD 11–14)']
+    assert p.locator('.kpi-goals .kpi-main>b').inner_text()==str(sum(m['hg']+m['ag'] for m in live['matches']))
+    p.get_by_role('button',name='Player Scouting',exact=True).click();p.wait_for_selector('.empty-state')
+    assert 'Player scouting data pending' in p.locator('.empty-state').inner_text()
+    p.get_by_role('button',name='League Overview',exact=True).click();p.wait_for_selector('.standings')
+    p.get_by_label('Season',exact=True).select_option('2025');p.wait_for_selector('.standings')
     archive=json.loads(Path('public/data/2025.json').read_text())
     assert p.locator('.kpi-goals .kpi-main>b').inner_text()==str(sum(m['hg']+m['ag'] for m in archive['matches']))
     p.get_by_label('Season',exact=True).select_option('2023');p.wait_for_selector('.standings')

@@ -13,9 +13,13 @@ export const venueLabels = [
   "Expected Goals (xG)",
   "Clean Sheets",
 ];
-export function venueValues(row: Row, perGame: boolean) {
-  return [row.pts, row.gf, row.xg, row.cs].map(
-    (v) => v / (perGame ? Math.max(1, row.mp) : 1),
+export function venueValues(
+  row: Row,
+  perGame: boolean,
+  xgAvailable = true,
+): (number | null)[] {
+  return [row.pts, row.gf, xgAvailable ? row.xg : null, row.cs].map((v) =>
+    v == null ? null : v / (perGame ? Math.max(1, row.mp) : 1),
   );
 }
 export function clubResult(m: Match, id: string): "W" | "D" | "L" {
@@ -29,6 +33,7 @@ export function teamReport(
   selected: string,
 ) {
   const team = rows.find((r) => r.id === selected) ?? rows[0];
+  const xgAvailable = data.availability?.xg ?? true;
   const splits = ["home", "away"].map(
     (venue) =>
       standings(data.clubs, matches, venue).find((r) => r.id === team.id)!,
@@ -70,8 +75,8 @@ export function teamReport(
     "Non-penalty xG / shot",
   ].map((label, i) => ({
     label,
-    value: measures(team)[i],
-    avg: avg[i],
+    value: i === 3 && !xgAvailable ? null : measures(team)[i],
+    avg: i === 3 && !xgAvailable ? null : avg[i],
     max: Math.max(...rows.map((r) => measures(r)[i]), 1e-9),
     format: (v: number, benchmark = false) =>
       f(v, i === 0 ? (benchmark ? 1 : 0) : i === 1 ? 1 : 3) +
@@ -110,8 +115,12 @@ export function teamReport(
     r.w,
     r.d,
     r.l,
-    ...venueValues(r, false).map((v, j) => (j === 2 ? f(v, 3) : v)),
-    ...venueValues(r, true).map((v) => f(v, 4)),
+    ...venueValues(r, false, xgAvailable).map((v, j) =>
+      v == null ? "Data pending" : j === 2 ? f(v, 3) : v,
+    ),
+    ...venueValues(r, true, xgAvailable).map((v) =>
+      v == null ? "Data pending" : f(v, 4),
+    ),
   ]);
   const fixtureHeaders = [
     "MD",
@@ -131,8 +140,8 @@ export function teamReport(
     name(m.a),
     m.hg,
     m.ag,
-    m.hx,
-    m.ax,
+    m.hx ?? "Data pending",
+    m.ax ?? "Data pending",
     clubResult(m, team.id),
   ]);
   const csvRows: (string | number)[][] = [
@@ -148,8 +157,8 @@ export function teamReport(
     ["Shot efficiency", "Club", "League average"],
     ...metrics.map((m, i) => [
       m.label + (i === 1 ? " (%)" : ""),
-      m.value,
-      m.avg,
+      m.value ?? "Data pending",
+      m.avg ?? "Data pending",
     ]),
     [],
     ["Pressing intensity", "Club", "League average"],

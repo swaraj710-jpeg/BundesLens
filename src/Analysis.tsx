@@ -71,6 +71,7 @@ export function TeamView({
   );
   const { team, home, away, fixtures, metrics, ppda, leaguePP } = report;
   const id = team.id;
+  const xgAvailable = data.availability?.xg ?? true;
   const [mode, setMode] = useState("rate");
   const perGame = mode === "rate";
   useReport(() => ({
@@ -116,15 +117,15 @@ export function TeamView({
             Home performance
           </div>
           <strong>
-            {f(venueValues(home, true)[0], 2)} <small>pts / game</small>
+            {f(home.pts / Math.max(1, home.mp), 2)} <small>pts / game</small>
           </strong>
           <div className="split-stats">
             <span>
               <b>{home.gf}</b>Goals
             </span>
             <span>
-              <b>{f(home.xg)}</b>
-              <Metric name="xG" value={f(home.xg, 3)} />
+              <b>{xgAvailable ? f(home.xg) : "Data pending"}</b>
+              {xgAvailable && <Metric name="xG" value={f(home.xg, 3)} />}
             </span>
             <span>
               <b>{home.cs}</b>Clean sheets
@@ -140,15 +141,15 @@ export function TeamView({
             Away performance
           </div>
           <strong>
-            {f(venueValues(away, true)[0], 2)} <small>pts / game</small>
+            {f(away.pts / Math.max(1, away.mp), 2)} <small>pts / game</small>
           </strong>
           <div className="split-stats">
             <span>
               <b>{away.gf}</b>Goals
             </span>
             <span>
-              <b>{f(away.xg)}</b>
-              <Metric name="xG" value={f(away.xg, 3)} />
+              <b>{xgAvailable ? f(away.xg) : "Data pending"}</b>
+              {xgAvailable && <Metric name="xG" value={f(away.xg, 3)} />}
             </span>
             <span>
               <b>{away.cs}</b>Clean sheets
@@ -192,14 +193,14 @@ export function TeamView({
                 datasets: [
                   {
                     label: "Home",
-                    data: venueValues(home, perGame),
+                    data: venueValues(home, perGame, xgAvailable),
                     backgroundColor: "#06B6D4",
                     maxBarThickness: 26,
                     borderRadius: 3,
                   },
                   {
                     label: "Away",
-                    data: venueValues(away, perGame),
+                    data: venueValues(away, perGame, xgAvailable),
                     backgroundColor: "#D20515",
                     maxBarThickness: 26,
                     borderRadius: 3,
@@ -247,20 +248,38 @@ export function TeamView({
           <div className="shot-benchmarks">
             {metrics.map((metric) => (
               <div key={metric.label} className="shot-metric">
-                <div className="between">
-                  <Metric
-                    name={metric.label}
-                    value={metric.format(metric.value)}
-                  />
-                  <b>{metric.format(metric.value)}</b>
-                </div>
-                <div className="shot-track" aria-hidden="true">
-                  <i
-                    style={{ width: `${(100 * metric.value) / metric.max}%` }}
-                  />
-                  <em style={{ left: `${(100 * metric.avg) / metric.max}%` }} />
-                </div>
-                <small>vs. {metric.format(metric.avg, true)} avg</small>
+                {metric.value == null || metric.avg == null ? (
+                  <>
+                    <div className="between">
+                      <span>{metric.label}</span>
+                      <b>Data pending</b>
+                    </div>
+                    <small>Expected-goals data pending.</small>
+                  </>
+                ) : (
+                  <>
+                    <div className="between">
+                      <Metric
+                        name={metric.label}
+                        value={metric.format(metric.value)}
+                      />
+                      <b>{metric.format(metric.value)}</b>
+                    </div>
+                    <div className="shot-track" aria-hidden="true">
+                      <i
+                        style={{
+                          width: `${(100 * metric.value) / metric.max}%`,
+                        }}
+                      />
+                      <em
+                        style={{
+                          left: `${(100 * metric.avg) / metric.max}%`,
+                        }}
+                      />
+                    </div>
+                    <small>vs. {metric.format(metric.avg, true)} avg</small>
+                  </>
+                )}
               </div>
             ))}
           </div>
@@ -327,7 +346,9 @@ export function TeamView({
                     {g.hg} : {g.ag}
                   </b>
                   <small>
-                    {f(g.hx, 2)} – {f(g.ax, 2)} xG
+                    {g.hx != null && g.ax != null
+                      ? `${f(g.hx, 2)} – ${f(g.ax, 2)} xG`
+                      : "xG data pending"}
                   </small>
                 </span>
                 <span>{data.clubs.find((c) => c.id === g.a)?.short}</span>
@@ -376,8 +397,8 @@ export function TeamView({
             {metrics.map((m) => (
               <tr key={m.label}>
                 <td>{m.label}</td>
-                <td>{m.format(m.value)}</td>
-                <td>{m.format(m.avg, true)}</td>
+                <td>{m.value == null ? "Data pending" : m.format(m.value)}</td>
+                <td>{m.avg == null ? "Data pending" : m.format(m.avg, true)}</td>
               </tr>
             ))}
             <tr>
@@ -400,7 +421,11 @@ export function TeamView({
             {report.fixtureRows.map((r, i) => (
               <tr key={i}>
                 {r.map((v, j) => (
-                  <td key={j}>{j === 6 || j === 7 ? f(Number(v), 2) : v}</td>
+                  <td key={j}>                  {j === 6 || j === 7
+                    ? v == null
+                      ? "Data pending"
+                      : f(Number(v), 2)
+                    : v}</td>
                 ))}
               </tr>
             ))}
@@ -529,9 +554,15 @@ export function PlayerView({
     return (
       <section className="panel empty-state">
         <UsersRound />
-        <h2>Player archive unavailable</h2>
+        <h2>
+          {data.availability?.players === false
+            ? "Player scouting data pending"
+            : "Player archive unavailable"}
+        </h2>
         <p>
-          Choose a completed season to explore the verified player database.
+          {data.availability?.players === false
+            ? "No 2026/27 player metrics have been published in the source archives yet."
+            : "Choose a completed season to explore the verified player database."}
         </p>
       </section>
     );
@@ -831,7 +862,17 @@ export function Predictor({
   const home = rows.find((r) => r.id === h) || rows[0],
     away = rows.find((r) => r.id === a) || rows[1];
   const features = useMemo(
-    () => vector(data.research, matches, data.matches, h, a, venue, form),
+    () =>
+      vector(
+        data.research,
+        matches,
+        data.matches,
+        h,
+        a,
+        venue,
+        form,
+        data.year === "2026",
+      ),
     [data, matches, h, a, venue, form],
   );
   const { lh, la, scores, calibrated, ci, drivers, baseline } = useMemo(
@@ -999,7 +1040,7 @@ export function Predictor({
           <PanelTitle
             title="Match probabilities"
             icon={<Activity size={17} />}
-            sub={architectures[mode]}
+            sub={`${architectures[mode]}${data.researchSourceYear ? ` · ${seasonLabel(data.researchSourceYear)} archived model` : ""}`}
             action={
               <button
                 className="fair-odds-toggle"
@@ -1011,6 +1052,12 @@ export function Predictor({
               </button>
             }
           />
+          {data.availability?.xg === false && (
+            <div className="chart-note">
+              2026/27 xG data pending. The predictor uses neutral-shrinkage
+              feature priors where observed metrics are unavailable.
+            </div>
+          )}
           {mode === 0 && (
             <details className="stack-metadata">
               <summary>
@@ -1020,7 +1067,7 @@ export function Predictor({
               <p>
                 Weights are fixed at 55:45. Temperature calibration minimizes
                 RPS on {data.research.calibration} held-out prior-season
-                fixtures; the weights are not claimed to be a fitted optimum.
+                fixtures in the {seasonLabel(data.researchSourceYear ?? data.year)} model archive; the weights are not claimed to be a fitted optimum.
                 Each bootstrap replicate uses its own recalibration.
               </p>
             </details>
@@ -1183,20 +1230,26 @@ export function Methodology({ data }: { data: Season }) {
   const docs = [
     [
       "Results, seasons & coverage",
-      "Five complete seasons, 2021/22–2025/26: 1,530 recorded fixtures. Each archive is checked for 18 clubs, 34 matchdays and nine fixtures per round. Results and shots come from Football-Data.co.uk; matchdays and scoring events are joined against OpenLigaDB.",
+      "Five complete seasons, 2021/22–2025/26: 1,530 recorded fixtures. Each archive is checked for 18 clubs, 34 matchdays and nine fixtures per round. For the live 2026/27 season, OpenLigaDB supplies observed fixture dates, matchdays, results and goal events; Football-Data.co.uk enriches matching completed results when available. Scheduled fixtures are separate from played matches and never count in standings.",
     ],
     [
       "Expected goals & expected points",
       data.xgSource +
-        " All five archives use Understat expected points where available; missing values use the match xG Poisson distribution. xPts Δ is actual points minus expected points.",
+        (data.availability?.xg === false
+          ? " Expected goals and xPts are shown as pending rather than estimated from incomplete metrics; PPDA remains unavailable until an observed source publishes it."
+          : " All five completed archives use Understat expected points where available; missing values use the match xG Poisson distribution. xPts Δ is actual points minus expected points."),
     ],
     [
       "Player scouting & tactical proxies",
-      "The 2024/25 scouting archive uses observed FBref per-90 metrics on all six axes. Other archives use recorded Understat or FBref season totals. When event counts are missing, progression uses key passes and assists, creation uses shots and key passes, and recoveries use a position-and-minutes prior. The pipeline uses observed match PPDA, with a 12.0 neutral fallback for missing observations.",
+      data.availability?.players === false
+        ? "No 2026/27 player data is included until FBref/Understat season metrics are available. Scouting panels display Data pending; no previous-season player totals are copied into the live season."
+        : "The 2024/25 scouting archive uses observed FBref per-90 metrics on all six axes. Other archives use recorded Understat or FBref season totals. When event counts are missing, progression uses key passes and assists, creation uses shots and key passes, and recoveries use a position-and-minutes prior. The pipeline uses observed match PPDA, with a 12.0 neutral fallback for missing observations.",
     ],
     [
       "Model training & validation",
-      "Dixon–Coles fits two goal rates with a low-score adjustment (ρ = −0.11); two XGBoost regressors estimate the alternative goal rates. The simulator uses a fixed 55:45 probability blend. Temperature is fitted to minimize held-out RPS before the selected season. Scoreline mass is recalibrated within each outcome, so it sums to the displayed 1X2 probabilities. The archived validation metrics and reliability curve describe the original 50:50 experiment over 34 expanding-window refits, not a new test score for the simulator.",
+      data.year === "2026"
+        ? "Dixon–Coles fits two goal rates with a low-score adjustment (ρ = −0.11); two XGBoost regressors estimate the alternative goal rates. The simulator uses a fixed 55:45 probability blend. The 2026/27 season reuses the archived 2025/26 fit and calibration; promoted clubs with no top-flight history use a neutral Elo of 1500 and shrink observed xG differential, PPDA and shot-quality features toward neutral baselines (0, 12 and 0.10) with five prior matches’ weight. This is a model prior, not a reported club statistic. The archived validation metrics and reliability curve describe the original 50:50 experiment over 34 expanding-window refits, not a new 2026/27 test score for the simulator."
+        : "Dixon–Coles fits two goal rates with a low-score adjustment (ρ = −0.11); two XGBoost regressors estimate the alternative goal rates. The simulator uses a fixed 55:45 probability blend. Temperature is fitted to minimize held-out RPS before the selected season. Scoreline mass is recalibrated within each outcome, so it sums to the displayed 1X2 probabilities. The archived validation metrics and reliability curve describe the original 50:50 experiment over 34 expanding-window refits, not a new test score for the simulator.",
     ],
     [
       "Uncertainty, feature attribution & assumptions",
@@ -1204,7 +1257,7 @@ export function Methodology({ data }: { data: Season }) {
     ],
     [
       "Data attribution & intended use",
-      "Independent educational and portfolio research. Football-Data.co.uk provides match records; Understat provides historical xG and PPDA, distributed by the European Football Leagues Match Statistics archive. OpenLigaDB supplies goal events. ESPN supplies club identities. FBref player archives supply progression, recoveries and shot-creation data through aggregated public datasets. Club crests belong to their owners. Stadium photography: ShotsBy Csongii / Pexels. Predictions are estimates, not guarantees.",
+      "Independent educational and portfolio research. Football-Data.co.uk provides historical match records and any available 2026/27 HxG/AxG fields; Understat provides historical xG and PPDA, distributed by the European Football Leagues Match Statistics archive. OpenLigaDB supplies the 2026/27 fixture list, results and goal events. ESPN supplies club identities. FBref player archives supply historical progression, recoveries and shot-creation data through aggregated public datasets. Club crests belong to their owners. Stadium photography: ShotsBy Csongii / Pexels. Predictions are estimates, not guarantees.",
     ],
   ];
   return (
@@ -1221,7 +1274,7 @@ export function Methodology({ data }: { data: Season }) {
         <PanelTitle
           title="Measured out-of-sample validation"
           icon={<FlaskConical size={18} />}
-          sub={`${seasonLabel(data.year)} · 306 held-out fixtures across 34 matchday folds · no random K-Fold`}
+          sub={`${seasonLabel(data.researchSourceYear ?? data.year)} validation archive · ${data.research.heldout} held-out fixtures across ${data.research.folds.length} matchday folds · no random K-Fold`}
         />
         <div className="validation-grid">
           {["RPS", "Log-Loss", "Brier score"].map((l, i) => (

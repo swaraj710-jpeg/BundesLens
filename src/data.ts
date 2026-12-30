@@ -4,14 +4,14 @@ export type Match = {
   a: string;
   hg: number;
   ag: number;
-  hs: number;
-  as: number;
-  hst: number;
-  ast: number;
-  hx: number;
-  ax: number;
   md: number;
   date: string;
+  hs?: number | null;
+  as?: number | null;
+  hst?: number | null;
+  ast?: number | null;
+  hx?: number | null;
+  ax?: number | null;
   hxp?: number;
   axp?: number;
   hpp?: number;
@@ -38,6 +38,13 @@ export type Player = {
   rec?: number;
 };
 export type Club = { id: string; name: string; short: string; logo: string };
+export type ScheduledFixture = {
+  h: string;
+  a: string;
+  date: string;
+  md: number;
+  status: "scheduled";
+};
 export type Stump = {
   f: number;
   t: number;
@@ -56,8 +63,11 @@ export type Model = {
 };
 export type Season = {
   year: string;
+  status?: "in_progress" | "completed";
+  lastUpdated?: string;
   clubs: Club[];
   matches: Match[];
+  fixtures?: ScheduledFixture[];
   history: Match[];
   players: Player[];
   playerSource: string;
@@ -65,6 +75,14 @@ export type Season = {
   updated: string;
   prevAvg: number;
   xgSource: string;
+  availability?: {
+    xg?: boolean;
+    ppda?: boolean;
+    players?: boolean;
+    playerMetrics?: boolean;
+  };
+  sources?: Record<string, string>;
+  researchSourceYear?: string;
 };
 export type Row = Club & {
   mp: number;
@@ -167,8 +185,13 @@ export function standings(
   }));
   const map = Object.fromEntries(rows.map((r) => [r.id, r]));
   for (const m of matches) {
+    const hasXg = Number.isFinite(m.hx) && Number.isFinite(m.ax);
     const xp =
-      m.hxp != null && m.axp != null ? [m.hxp, m.axp] : expected(m.hx, m.ax);
+      m.hxp != null && m.axp != null
+        ? [m.hxp, m.axp]
+        : hasXg
+          ? expected(m.hx!, m.ax!)
+          : [0, 0];
     for (const home of [true, false]) {
       if ((venue === "home" && !home) || (venue === "away" && home)) continue;
       const r = map[home ? m.h : m.a];
@@ -179,11 +202,13 @@ export function standings(
       r.ga += a;
       r.gd = r.gf - r.ga;
       r.cs += +(a === 0);
-      r.xg += home ? m.hx : m.ax;
-      r.xga += home ? m.ax : m.hx;
+      if (hasXg) {
+        r.xg += home ? m.hx! : m.ax!;
+        r.xga += home ? m.ax! : m.hx!;
+      }
       r.xpts += xp[home ? 0 : 1];
-      r.shots += home ? m.hs : m.as;
-      r.sot += home ? m.hst : m.ast;
+      r.shots += (home ? m.hs : m.as) ?? 0;
+      r.sot += (home ? m.hst : m.ast) ?? 0;
       if (g > a) r.w++;
       else if (g === a) r.d++;
       else r.l++;
