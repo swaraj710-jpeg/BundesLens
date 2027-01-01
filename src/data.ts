@@ -25,17 +25,61 @@ export type Player = {
   name: string;
   club: string;
   pos: string;
-  g: number;
-  xg: number;
-  xa: number;
   minutes: number;
-  shots: number;
-  kp: number;
-  npxg: number;
-  assists: number;
-  prog?: number;
-  sca?: number;
-  rec?: number;
+  subRole?: string;
+  position?: string;
+  teamPossShare?: number | null;
+  minPct?: number | null;
+  ppm?: number | null;
+  onGA90?: number | null;
+  onPitchPlusMinus90?: number | null;
+  onOff?: number | null;
+  g?: number | null;
+  xg?: number | null;
+  xa?: number | null;
+  shots?: number | null;
+  kp?: number | null;
+  npxg?: number | null;
+  assists?: number | null;
+  prog?: number | null;
+  sca?: number | null;
+  rec?: number | null;
+  recoveries?: number | null;
+  clearances?: number | null;
+  tackles?: number | null;
+  tacklesWon?: number | null;
+  chalAttempts?: number | null;
+  challengeAttempts?: number | null;
+  challengeTacklePct?: number | null;
+  interceptions?: number | null;
+  blocks?: number | null;
+  shotBlocks?: number | null;
+  passBlocks?: number | null;
+  aerialWon?: number | null;
+  aerialLost?: number | null;
+  aerialWinPct?: number | null;
+  defensive3rd?: number | null;
+  midfield3rd?: number | null;
+  attacking3rd?: number | null;
+  progressivePasses?: number | null;
+  progressiveCarries?: number | null;
+  dribbledPast?: number | null;
+  errorsLeadingToShot?: number | null;
+  fouls?: number | null;
+  yellowCards?: number | null;
+  redCards?: number | null;
+  secondYellowCards?: number | null;
+  penaltiesConceded?: number | null;
+  ownGoals?: number | null;
+  foulsDrawn?: number | null;
+  crosses?: number | null;
+  totalDefensiveActions?: number | null;
+  duelsWon?: number | null;
+  saves?: number | null;
+  shotsOnTargetAgainst?: number | null;
+  cleanSheets?: number | null;
+  goalsAgainst?: number | null;
+  boxTouches?: number | null;
 };
 export type Club = { id: string; name: string; short: string; logo: string };
 export type ScheduledFixture = {
@@ -80,7 +124,10 @@ export type Season = {
     ppda?: boolean;
     players?: boolean;
     playerMetrics?: boolean;
+    defensiveMetrics?: boolean;
+    possession?: boolean;
   };
+  defensiveAvailability?: Record<string, boolean>;
   sources?: Record<string, string>;
   researchSourceYear?: string;
 };
@@ -298,57 +345,9 @@ export const definitions: Record<string, string> = {
   "xG/90": "Expected scoring output per 90 minutes played.",
   "xA/90": "Expected assists per 90 minutes played.",
   "Progressive passes/90":
-    "Passes that significantly advance play towards goal per 90 minutes; a proxy is used when unavailable.",
+    "Observed progressive passes per 90 minutes. Missing source values are not estimated.",
   "Shot creation/90":
-    "Shot-creating actions per 90 minutes; shots and key passes serve as a proxy when event counts are unavailable.",
+    "Observed shot-creating actions per 90 minutes. Missing source values are not estimated.",
   "Recoveries/90":
-    "Possession recoveries per 90 minutes; a positional proxy is used when counts are unavailable.",
+    "Observed ball recoveries per 90 minutes. Missing source values are not estimated.",
 };
-export function playerAxes(p: Player) {
-  const n = 90 / p.minutes;
-  return [
-    p.g * n,
-    p.xg * n,
-    p.xa * n,
-    (p.prog ?? p.kp * 1.9 + p.assists) * n,
-    (p.sca ?? p.kp + p.shots) * n,
-    p.rec != null
-      ? p.rec * n
-      : (p.pos === "DF"
-          ? 6.8
-          : p.pos === "MF"
-            ? 5.2
-            : p.pos === "GK"
-              ? 1.6
-              : 2.4) *
-        (0.8 + Math.min(1, p.minutes / 3000) * 0.35),
-  ];
-}
-export const axes = [
-  "Goals/90",
-  "xG/90",
-  "xA/90",
-  "Progressive passes/90",
-  "Shot creation/90",
-  "Recoveries/90",
-];
-export function percentiles(p: Player, pool: Player[], minimum = 90) {
-  const peers = pool
-    .filter((x) => x.pos === p.pos && x.minutes >= minimum)
-    .map(playerAxes);
-  // Empirical mid-distribution: ties receive the midpoint of their rank block.
-  return playerAxes(p).map((v, i) => {
-    if (!peers.length) return NaN;
-    let below = 0,
-      equal = 0;
-    for (const rates of peers) {
-      const delta = rates[i] - v;
-      if (Math.abs(delta) < 1e-10) equal++;
-      else if (delta < 0) below++;
-    }
-    return Math.min(
-      99,
-      Math.max(0, Math.round((100 * (below + equal / 2)) / peers.length)),
-    );
-  });
-}

@@ -15,6 +15,13 @@ dist-ssr
 __pycache__/
 analysis/.cache/
 
+# Large raw scouting downloads and local merge artifacts
+uploads/players_data-*.csv
+uploads/_test_*.csv
+uploads/_synth_*.csv
+public/data/*.tmp
+public/data/*.tmp-*
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

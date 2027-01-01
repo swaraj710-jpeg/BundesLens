@@ -32,6 +32,8 @@ import { ChartTheme } from "./chartTheme";
 import { ReportContext, provenance, type Report } from "./reportContext";
 import "./workspace.css";
 import "./refinements.css";
+const seasonDataUrl = (year: string) =>
+  `${import.meta.env.BASE_URL}data/${year}.json`;
 const meta: Record<View, [string, string, string]> = {
   overview: [
     "League overview",
@@ -65,9 +67,8 @@ function initialView(): View {
 }
 export default function Workspace() {
   const [view, setView] = useState<View>(initialView),
-    [year, setYear] = useState("2025"),
+    [year, setYear] = useState("2026"),
     [phase, setPhase] = useState(0),
-  [hasLiveSeason, setHasLiveSeason] = useState(false),
     [theme, setTheme] = useState(
       () => localStorage.getItem("bl-theme") || "dark",
     ),
@@ -100,13 +101,6 @@ export default function Workspace() {
     ? [activePhase.start, activePhase.end]
     : [1, Math.max(1, maxDay)];
   useEffect(() => {
-    const ctrl = new AbortController();
-    fetch("/data/2026.json", { method: "HEAD", signal: ctrl.signal })
-      .then((response) => setHasLiveSeason(response.ok))
-      .catch(() => setHasLiveSeason(false));
-    return () => ctrl.abort();
-  }, []);
-  useEffect(() => {
     const on = () => setView(initialView());
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
@@ -125,13 +119,8 @@ export default function Workspace() {
       try {
         let next = cache.current.get(year);
         if (!next) {
-          const r = await fetch(`/data/${year}.json`, { signal: ctrl.signal });
+          const r = await fetch(seasonDataUrl(year), { signal: ctrl.signal });
           if (!r.ok) {
-            if (year === "2026") {
-              setToast("2026/27 data is not available; showing 2025/26.");
-              setYear("2025");
-              return;
-            }
             throw Error(
               "The season archive could not be loaded. Please try again.",
             );
@@ -146,6 +135,11 @@ export default function Workspace() {
         }
       } catch (e) {
         if (alive) {
+          if (year === "2026") {
+            setToast("2026/27 data is not available; showing 2025/26.");
+            setYear("2025");
+            return;
+          }
           setError(e instanceof Error ? e.message : "Unable to load archive");
           setLoading(false);
         }
@@ -241,7 +235,7 @@ export default function Workspace() {
                   }}
                 >
                   {[
-                    ...(hasLiveSeason ? ["2026"] : []),
+                    "2026",
                     "2025",
                     "2024",
                     "2023",

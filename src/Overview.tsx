@@ -143,7 +143,9 @@ export function Overview({
       .filter((m) => m.md === d)
       .reduce((s, m) => s + (m.hx ?? 0) + (m.ax ?? 0), 0),
   );
-  const fullScorer = [...data.players].sort((a, b) => b.g - a.g)[0];
+  const fullScorer = [...data.players].sort(
+    (a, b) => (b.g ?? 0) - (a.g ?? 0),
+  )[0];
   const events = new Map<string, { club: string; goals: number }>();
   for (const m of matches)
     for (const [n, c, v] of m.scorers || []) {

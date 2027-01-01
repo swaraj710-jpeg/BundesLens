@@ -147,6 +147,61 @@ def _openligadb_live(year):
     except Exception as e:
         raise RuntimeError(f'OpenLigaDB fixture/result source failed for {year}: {e}') from e
 
+def _import_player_metrics(year,club_ids):
+    """Load an optional locally supplied player-stat export; never scrape a vendor site.
+
+    Place analysis/player_metrics_2026.csv or .json in the canonical schema:
+    season,id,name,club,pos,minutes plus optional g/xg/xa/shots/kp/npxg/assists/
+    prog/sca/rec/recoveries/clearances/tackles/tacklesWon/interceptions/blocks/
+    dribbledPast/errorsLeadingToShot/fouls/duelsWon/saves/shotsOnTargetAgainst/
+    cleanSheets/goalsAgainst/boxTouches/subRole/position/teamPossShare.
+    Clubs use canonical ETL IDs, pos is DF/MF/FW/GK, and teamPossShare is a real
+    0..1 share. FotMob or Statz AI exports must be reviewed and mapped to these
+    names by the user; no FBref Opta-stat scraper is run.
+    """
+    json_path=Path('analysis')/f'player_metrics_{year}.json'
+    csv_path=Path('analysis')/f'player_metrics_{year}.csv'
+    if json_path.exists():
+        payload=json.loads(json_path.read_text(encoding='utf-8'))
+        rows=payload.get('players',[]) if isinstance(payload,dict) else payload
+    elif csv_path.exists():
+        with csv_path.open(encoding='utf-8-sig',newline='') as source:
+            rows=list(csv.DictReader(source))
+    else:
+        return []
+    if not isinstance(rows,list):raise ValueError(f'Player export must contain an array of records: {json_path if json_path.exists() else csv_path}')
+    fields=('g','xg','xa','shots','kp','npxg','assists','prog','sca','rec','recoveries','clearances','tackles','tacklesWon','interceptions','blocks','dribbledPast','errorsLeadingToShot','fouls','duelsWon','saves','shotsOnTargetAgainst','cleanSheets','goalsAgainst','boxTouches','teamPossShare')
+    valid_positions={'DF','MF','FW','GK'}
+    result=[]
+    for index,row in enumerate(rows):
+        if not isinstance(row,dict):raise ValueError(f'Player export row {index+1} is not an object')
+        season=str(row.get('season','')).strip()
+        if season not in {str(year),f'{year}/{str(year+1)[-2:]}',f'{year}-{str(year+1)[-2:]}'}:
+            raise ValueError(f'Player export row {index+1} has unsupported season {season!r}')
+        club=ident(str(row.get('club','')).strip())
+        position=str(row.get('pos','')).strip().upper()
+        try:minutes=int(float(row['minutes']))
+        except (KeyError,TypeError,ValueError) as e:raise ValueError(f'Player export row {index+1} needs numeric minutes') from e
+        if not row.get('id') or not row.get('name') or club not in club_ids or position not in valid_positions or minutes<=0:
+            raise ValueError(f'Player export row {index+1} requires id, name, canonical club, DF/MF/FW/GK pos, and positive minutes')
+        player={'id':str(row['id']).strip(),'name':str(row['name']).strip(),'club':club,'pos':position,'minutes':minutes}
+        for field in ('subRole','position'):
+            value=row.get(field)
+            if value is not None and str(value).strip():player[field]=str(value).strip()
+        for field in fields:
+            value=row.get(field)
+            if value is None or str(value).strip()=='':continue
+            try:number=float(value)
+            except (TypeError,ValueError) as e:raise ValueError(f'Player export row {index+1} has nonnumeric {field}') from e
+            if not pd.notna(number):continue
+            if field=='teamPossShare' and not 0<=number<=1:
+                raise ValueError(f'Player export row {index+1} teamPossShare must be between 0 and 1')
+            player[field]=number
+        result.append(player)
+    if len({player['id'] for player in result})!=len(result):raise ValueError('Player export contains duplicate IDs')
+    print(f'Imported {len(result)} observed {year}/{str(year+1)[-2:]} player records from the local canonical export.',flush=True)
+    return result
+
 def build_live_season(year=2026,archive=True):
     if year!=2026:raise ValueError('The in-progress-season adapter currently supports 2026/27 only')
     primary=os.getenv('BUNDESLENS_LIVE_SOURCE','openligadb').strip().lower()
@@ -218,19 +273,25 @@ def build_live_season(year=2026,archive=True):
         doc=prior_doc if old_year==2025 else json.loads(source.read_text(encoding='utf-8'))
         history.extend({k:m[k] for k in ['h','a','hg','ag','date','md']} for m in doc['matches'])
     played_xg=sum(m['hx'] is not None and m['ax'] is not None for m in completed)
+    players=_import_player_metrics(year,set(names))
+    defense_fields=('clearances','tackles','tacklesWon','interceptions','blocks','recoveries','rec','dribbledPast','errorsLeadingToShot','fouls')
+    defensive_available={field:any(isinstance(player.get(field), (int,float)) for player in players) for field in defense_fields}
     if played_xg<len(completed):
         print(f'Warning: 2026/27 xG is available for {played_xg}/{len(completed)} completed matches; unavailable match values remain null.',flush=True)
-    print('Warning: no 2026/27 FBref/Understat player metrics or observed PPDA were fetched; player data is empty and PPDA is marked unavailable.',flush=True)
+    if not players:print('Warning: no 2026/27 player export was provided; player metrics are unavailable, not zero.',flush=True)
+    print('Warning: no 2026/27 observed PPDA or team-possession metrics were fetched; those fields remain unavailable unless supplied in a reviewed local export.',flush=True)
     status='completed' if len(completed)==306 and not scheduled else 'in_progress'
     xg_source=('Football-Data.co.uk HxG/AxG fields; observed values only.' if played_xg==len(completed) and completed else
                f'Football-Data.co.uk HxG/AxG fields where published ({played_xg}/{len(completed)} completed matches); remaining values unavailable.')
-    player_source='Unavailable: 2026/27 FBref/Understat player metrics have not been fetched; no player statistics are inferred.'
+    player_source=('Locally supplied, observed 2026/27 player metrics export.' if players else
+                   'Unavailable: 2026/27 player metrics have not been supplied; no player statistics are inferred.')
     now=datetime.now().astimezone().isoformat(timespec='seconds')
     output={
         'year':str(year),'status':status,'lastUpdated':now,'updated':max((m['date'] for m in completed),default=None),
         'clubs':sorted(clubs,key=lambda c:c['name']),'matches':completed,'fixtures':scheduled,'history':history,
-        'players':[],'playerSource':player_source,'xgSource':xg_source,
-        'availability':{'xg':bool(completed) and played_xg==len(completed),'ppda':False,'players':False,'playerMetrics':False},
+        'players':players,'playerSource':player_source,'xgSource':xg_source,
+        'availability':{'xg':bool(completed) and played_xg==len(completed),'ppda':False,'players':bool(players),'playerMetrics':bool(players),'defensiveMetrics':any(defensive_available.values()),'possession':any(isinstance(p.get('teamPossShare'),(int,float)) for p in players)},
+        'defensiveAvailability':defensive_available,
         'sources':{'fixturesAndRound':'OpenLigaDB · https://api.openligadb.de/getmatchdata/bl1/2026',
                    'results':f'{primary} results preferred when available; the other source is the fallback.',
                    'metrics':'Football-Data.co.uk HxG/AxG only; missing values remain null. PPDA and current player metrics unavailable.',

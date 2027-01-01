@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { architectures, featureNames, forecast, vector } from "./forecast";
 import { ResearchReport } from "./ResearchReport";
 import { provenance, useReport, type Report } from "./reportContext";
-import { ScoutingRadar } from "./ScoutingRadar";
+import { PlayerCombobox, ScoutingRadar } from "./ScoutingRadar";
 import { clubResult, teamReport, venueLabels, venueValues } from "./teamReport";
 import {
   Activity,
@@ -39,17 +39,30 @@ import {
   Select,
 } from "./ui";
 import {
-  axes,
   csv,
   f,
-  percentiles,
-  playerAxes,
   seasonLabel,
   signed,
   type Match,
   type Row,
   type Season,
 } from "./data";
+import {
+  defenseFieldAvailable,
+  defenderSuite,
+  metricSpecs,
+  missingDefensiveSourceColumns,
+  playerSubRole,
+  positionBucket,
+  possessionAvailable,
+  scoutingProfile,
+} from "./scoutingMetrics";
+
+function formatSignedDelta(value: number, digits: number) {
+  if (value === 0) return value.toFixed(digits);
+  return `${value > 0 ? "+" : "-"}${Math.abs(value).toFixed(digits)}`;
+}
+
 export function TeamView({
   data,
   matches,
@@ -446,57 +459,48 @@ export function PlayerView({
     () =>
       data.players
         .filter((p) => p.minutes > 0)
-        .sort((a, b) => b.g - a.g || b.xg - a.xg),
+        .sort((a, b) => (b.g ?? 0) - (a.g ?? 0) || (b.xg ?? 0) - (a.xg ?? 0)),
     [data],
   );
-  const [qualified, setQualified] = useState(true);
+  const [minMinutes, setMinMinutes] = useState(
+    data.status === "in_progress" ? 90 : 900,
+  );
+  const [adjusted, setAdjusted] = useState(false);
   const pool = useMemo(
-    () => (qualified ? archive.filter((p) => p.minutes >= 900) : archive),
-    [archive, qualified],
+    () => archive.filter((p) => p.minutes >= minMinutes),
+    [archive, minMinutes],
   );
   const [a, setA] = useState(pool[0]?.id || ""),
     [b, setB] = useState(
-      pool.find((p) => p.name === "Florian Wirtz")?.id || pool[1]?.id || "",
+      pool.find((p) => p.name === "Florian Wirtz")?.id ||
+        pool.find((p) => p.id !== pool[0]?.id)?.id ||
+        "",
     ),
     [q, setQ] = useState(""),
     [pos, setPos] = useState("ALL"),
     [page, setPage] = useState(0);
-  const pa = pool.find((p) => p.id === a) || pool[0],
-    pb = pool.find((p) => p.id === b) || pool[1] || pool[0];
-  const profiles = useMemo(
-    () =>
-      [pa, pb].filter(Boolean).map((player) => ({
-        player,
-        rates: playerAxes(player),
-        ranks: percentiles(player, pool, qualified ? 900 : 90),
-      })),
-    [pa, pb, pool, qualified],
+  const pa = pool.find((p) => p.id === a) || pool[0];
+  const comparisonPool = pa
+    ? pool.filter((player) => positionBucket(player) === positionBucket(pa))
+    : [];
+  const pb =
+    comparisonPool.find((p) => p.id === b) ||
+    comparisonPool.find((p) => p.id !== pa?.id);
+  const position = pa ? positionBucket(pa) : null;
+  const metrics = useMemo(
+    () => (position ? metricSpecs(position, pool) : []),
+    [position, pool],
   );
-  const toggleMinutes = () => {
-    const next = qualified ? archive : archive.filter((p) => p.minutes >= 900);
-    const left = next.find((p) => p.id === a) ?? next.find((p) => p.id !== b);
-    const right =
-      next.find((p) => p.id === b && p.id !== left?.id) ??
-      next.find((p) => p.id !== left?.id);
-    setA(left?.id ?? "");
-    setB(right?.id ?? "");
-    setQualified(!qualified);
-    setPage(0);
-  };
-  const minutesToggle = (
-    <button
-      type="button"
-      className="scout-minutes"
-      aria-pressed={qualified}
-      onClick={toggleMinutes}
-    >
-      <span aria-hidden="true" className="minutes-switch" />
-      Min. minutes: ≥ 900′
-    </button>
-  );
+  const hasPossession = possessionAvailable(pool);
+  const profiles = [pa, pb]
+    .filter((player): player is NonNullable<typeof player> => !!player)
+    .map((player) => ({
+      player,
+      values: scoutingProfile(player, pool, metrics, adjusted),
+    }));
   const filtered = pool.filter(
     (p) =>
-      (pos === "ALL" || p.pos === pos) &&
+      (pos === "ALL" || positionBucket(p) === pos) &&
       (
         p.name +
         " " +
@@ -522,7 +526,7 @@ export function PlayerView({
       "Player source": data.playerSource,
       Search: q || "All",
       Position: pos,
-      "Minimum minutes": qualified ? 900 : 1,
+      "Minimum minutes": minMinutes,
       "Player A": pa?.name ?? "",
       "Player B": pb?.name ?? "",
       "Matching players": filtered.length,
@@ -532,10 +536,10 @@ export function PlayerView({
       ...filtered.map((p) => [
         p.name,
         data.clubs.find((c) => c.id === p.club)?.name ?? p.club,
-        p.pos,
-        p.g,
-        p.xg,
-        p.xa,
+        positionBucket(p) ?? "Unclassified",
+        p.g ?? "Data pending",
+        p.xg ?? "Data pending",
+        p.xa ?? "Data pending",
         p.minutes,
       ]),
     ],
@@ -543,152 +547,306 @@ export function PlayerView({
   useReport(playerReport);
   const choose = (side: string, id: string) => {
     if (side === "A") {
-      if (id === b) setB(a);
+      const selected = pool.find((player) => player.id === id);
+      const oldComparison = pool.find((player) => player.id === b);
       setA(id);
+      if (
+        selected &&
+        (!oldComparison ||
+          positionBucket(oldComparison) !== positionBucket(selected))
+      ) {
+        setB(
+          pool.find(
+            (player) =>
+              player.id !== selected.id &&
+              positionBucket(player) === positionBucket(selected),
+          )?.id ?? selected.id,
+        );
+      }
     } else {
-      if (id === a) setA(b);
-      setB(id);
+      if (comparisonPool.some((player) => player.id === id)) setB(id);
     }
   };
-  if (!pa || !pb)
+  if (!pa)
     return (
       <section className="panel empty-state">
         <UsersRound />
         <h2>
           {data.availability?.players === false
-            ? "Player scouting data pending"
+            ? `Data pending for ${seasonLabel(data.year)}`
             : "Player archive unavailable"}
         </h2>
         <p>
           {data.availability?.players === false
-            ? "No 2026/27 player metrics have been published in the source archives yet."
+            ? "No observed player records are available. Add a reviewed local player export to the pipeline; no metrics are substituted."
             : "Choose a completed season to explore the verified player database."}
         </p>
       </section>
     );
+  const radarProfiles = pb ? profiles : profiles.slice(0, 1);
+  const missingDefense = missingDefensiveSourceColumns(data.players);
+  const minimumMinutesControl = (
+    <label className="scout-minutes">
+      Minimum minutes: {minMinutes}
+      <input
+        aria-label="Minimum player minutes"
+        type="range"
+        min="90"
+        max="1800"
+        step="90"
+        value={minMinutes}
+        onChange={(event) => {
+          setMinMinutes(Number(event.target.value));
+          setPage(0);
+        }}
+      />
+    </label>
+  );
   const pageCount = Math.max(1, Math.ceil(filtered.length / 12));
+  const renderMetricRow = (metric: (typeof metrics)[number]) => {
+    const left = radarProfiles[0]?.values.find(
+      (value) => value.metric.id === metric.id,
+    );
+    const right = radarProfiles[1]?.values.find(
+      (value) => value.metric.id === metric.id,
+    );
+    const rateDelta =
+      left?.rate != null && right?.rate != null
+        ? right.rate - left.rate
+        : null;
+    const rankDelta =
+      left?.percentile != null && right?.percentile != null
+        ? right.percentile - left.percentile
+        : null;
+    const deltaDisplay =
+      rateDelta === null
+        ? "Data pending"
+        : `${formatSignedDelta(rateDelta, 2)} ${metric.ratio ? (metric.ratioMultiplier === 1 ? "ratio" : "pp") : metric.precomputedRate ? "" : "/90"} · ΔP ${rankDelta === null ? "—" : formatSignedDelta(rankDelta, 0)}`;
+    const display = (value: typeof left) =>
+      value?.rate == null
+        ? "Data pending"
+        : `${value.raw == null ? "—" : f(value.raw, 2)} · ${f(value.rate, 2)} · P${value.percentile ?? "—"}`;
+    return (
+      <div
+        className={`scout-rate-line${position === "DF" ? " df" : ""}`}
+        key={metric.id}
+      >
+        <div className="scout-metric-label">
+          <span className="scout-metric-title">
+            <Metric name={metric.label} />
+          </span>
+          {metric.group === "team" && (
+            <small className="scout-context-badge">
+              (team/availability context)
+            </small>
+          )}
+        </div>
+        <code className={position === "DF" ? "df-value" : undefined}>
+          {display(left)}
+        </code>
+        <code className={position === "DF" ? "df-value" : undefined}>
+          {display(right)}
+        </code>
+        <code className={position === "DF" ? "df-value" : undefined}>
+          {deltaDisplay}
+        </code>
+      </div>
+    );
+  };
+  const renderMetricGroup = (
+    title: string,
+    group: (typeof metrics)[number]["group"],
+  ) => {
+    const grouped = metrics.filter((metric) => metric.group === group);
+    return (
+      <section className="scout-metric-group" key={title}>
+        <h3>{title}</h3>
+        {grouped.length ? (
+          grouped.map(renderMetricRow)
+        ) : (
+          <p className="scout-group-empty">No observed metrics.</p>
+        )}
+      </section>
+    );
+  };
   return (
     <>
       <section className="panel">
         <PanelTitle
           title="Comparison studio"
-          sub="Season-level player profiles, benchmarked against positional peers"
+          sub="Position-locked profiles and similarity · no cross-position comparisons"
           icon={<UsersRound size={18} />}
-          action={minutesToggle}
+          action={minimumMinutesControl}
         />
-        {pa.pos !== pb.pos && (
-          <div className="position-notice" role="status">
-            <Info size={12} />
-            <span>
-              Different positions · {pa.pos} vs {pb.pos}. Each player is ranked
-              against their own position.
-            </span>
-          </div>
-        )}
         <div className="compare-selectors">
-          {[pa, pb].map((p, i) => (
+          {[pa, pb]
+            .filter((player): player is NonNullable<typeof player> => !!player)
+            .map((p, i) => (
             <div className={"compare-card cmp-" + i} key={i}>
               <span className="overline">Player {i ? "B" : "A"}</span>
-              <Select
+              <PlayerCombobox
                 label={`Player ${i ? "B" : "A"}`}
                 value={p.id}
+                players={i ? comparisonPool : pool}
+                clubs={data.clubs}
                 onChange={(v) => choose(i ? "B" : "A", v)}
-              >
-                {pool.map((t) => (
-                  <option value={t.id} key={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </Select>
+              />
               <small>
                 {data.clubs.find((c) => c.id === p.club)?.name || p.club} ·{" "}
-                {p.pos} · {p.minutes.toLocaleString()} min
+                {positionBucket(p) ?? "Unclassified"}
+                {playerSubRole(p) ? ` · ${playerSubRole(p)}` : ""} ·{" "}
+                {p.minutes.toLocaleString()} min
               </small>
             </div>
           ))}
-          <button
-            className="swap iconbtn"
-            aria-label="Swap compared players"
-            onClick={() => {
-              setA(b);
-              setB(a);
-            }}
-          >
-            <ArrowLeftRight size={16} />
-          </button>
+          {pb && (
+            <button
+              className="swap iconbtn"
+              aria-label="Swap compared players"
+              onClick={() => {
+                setA(b);
+                setB(a);
+              }}
+            >
+              <ArrowLeftRight size={16} />
+            </button>
+          )}
         </div>
+        <div className="between">
+          <span>
+            {position ?? "Unclassified"} cohort · {comparisonPool.length} players
+          </span>
+          <div className="tabs" aria-label="Defensive rate normalization">
+            <button
+              type="button"
+              className={!adjusted ? "active" : ""}
+              aria-pressed={!adjusted}
+              onClick={() => setAdjusted(false)}
+            >
+              Raw /90
+            </button>
+            <button
+              type="button"
+              className={adjusted ? "active" : ""}
+              aria-pressed={adjusted}
+              disabled={!hasPossession}
+              title={
+                hasPossession
+                  ? "Uses observed team possession share and the requested logistic adjustment."
+                  : "Possession adjustment disabled: no real team possession share exists for this season."
+              }
+              onClick={() => setAdjusted(true)}
+            >
+              PAdj /90
+            </button>
+          </div>
+        </div>
+        {data.year === "2026" && !data.availability?.defensiveMetrics && (
+          <span className="subtle-tag" role="status">
+            Data pending for 2026/27 · no observed defender-stat export
+          </span>
+        )}
       </section>
       <div className="two-col">
         <section className="panel fingerprint-panel">
           <PanelTitle
             title="Performance fingerprint"
-            sub="Six-axis positional percentiles · P0–P99"
+            sub={`${position ?? "Position"}-only observed metrics · percentile ranks`}
             icon={<Crosshair size={17} />}
           />
-          <ScoutingRadar profiles={profiles} />
+          <ScoutingRadar
+            profiles={radarProfiles}
+            pool={comparisonPool}
+            clubs={data.clubs}
+            metrics={metrics}
+            season={seasonLabel(data.year)}
+            adjusted={adjusted}
+            possession={hasPossession}
+            onOverlay={setB}
+          />
           <div className="legend bottom">
             <span>
               <i style={{ background: "#D20515" }} />
               {pa.name}
             </span>
-            <span>
-              <i style={{ background: "#06B6D4" }} />
-              {pb.name}
-            </span>
+            {pb && (
+              <span>
+                <i style={{ background: "#06B6D4" }} />
+                {pb.name}
+              </span>
+            )}
           </div>
         </section>
         <section className="panel">
           <PanelTitle
-            title="Positional percentiles"
+            title={`${position ?? "Position"} metric profile`}
             icon={<BarChart3 size={17} />}
-            sub="Raw rate per 90 minutes · positional percentile rank"
+            sub={`Observed raw totals, ${adjusted ? "PAdj /90" : "raw /90"}, and within-position percentile`}
           />
-          <div className="percentile-list scouting-rates">
-            <div className="scout-rate-line rate-heading">
-              <span>Metric</span>
-              <span>Player A</span>
-              <span>Player B</span>
-            </div>
-            {axes.map((l, i) => (
-              <div key={l}>
-                <div className="scout-rate-line">
-                  <Metric name={l} />
-                  {profiles.map(({ player, rates, ranks }, j) => (
-                    <code
-                      key={player.id}
-                      aria-label={`${player.name}: ${f(rates[i], 3)} per 90, percentile ${ranks[i]}`}
-                    >
-                      <span>{f(rates[i], 2)}</span>
-                      <em className={j ? "rank-b" : "rank-a"}>P{ranks[i]}</em>
-                    </code>
-                  ))}
-                </div>
-                <div className="double-bars">
-                  <i
-                    style={{
-                      width: profiles[0].ranks[i] + "%",
-                      background: "#D20515",
-                    }}
-                  />
-                  <i
-                    style={{
-                      width: profiles[1].ranks[i] + "%",
-                      background: "#06B6D4",
-                    }}
-                  />
-                </div>
+          <div
+            className={position === "DF" ? "scouting-table-wrap df" : "scouting-table-wrap"}
+          >
+            <div
+              className="percentile-list scouting-rates"
+              style={{ minWidth: position === "DF" ? 0 : 720 }}
+            >
+              <div
+                className={`scout-rate-line rate-heading${position === "DF" ? " df" : ""}`}
+              >
+                <span>Metric</span>
+                <span>A · raw /90 · P</span>
+                <span>B · raw /90 · P</span>
+                <span>Δ rate · Δ P</span>
               </div>
-            ))}
+              {position === "DF" ? (
+                <>
+                  {renderMetricGroup("Core Defending", "defending")}
+                  {renderMetricGroup("Aerial", "aerial")}
+                  {renderMetricGroup("Discipline & Risk", "discipline")}
+                  {renderMetricGroup("Clean Buildup", "buildup")}
+                  {renderMetricGroup("Team Context", "team")}
+                  {missingDefense.length > 0 && (
+                    <details className="chart-note">
+                      <summary>
+                        {missingDefense.length} Opta columns pending ·
+                        Show list
+                      </summary>
+                      <ul>
+                        {missingDefense.map((column) => (
+                          <li key={`pending-${column.label}`}>{column.label}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                  {metrics.some((metric) => metric.group === "attacking") && (
+                    <details className="scout-attacking-context">
+                      <summary>
+                        Attacking context (excluded from DF radar &amp;
+                        similarity) · Show stats
+                      </summary>
+                      {metrics
+                        .filter((metric) => metric.group === "attacking")
+                        .map(renderMetricRow)}
+                    </details>
+                  )}
+                </>
+              ) : (
+                metrics.map(renderMetricRow)
+              )}
+            </div>
           </div>
-          <div className="chart-note">
-            Position cohorts ·{" "}
-            {profiles
-              .map(
-                ({ player }, i) =>
-                  `${i ? "B" : "A"}: ${player.pos} (n=${pool.filter((p) => p.pos === player.pos && p.minutes >= (qualified ? 900 : 90)).length})`,
-              )
-              .join(" · ")}
-          </div>
+          {position === "DF" && (
+            <div className="chart-note">
+              Defender suite:{" "}
+              {defenderSuite
+                .filter((metric) => defenseFieldAvailable(data.players, metric))
+                .map((metric) => metric.label)
+                .join(", ") || "no defensive columns observed"}
+              {missingDefense.length > 0 && (
+                <>. {missingDefense.length} Opta source columns pending.</>
+              )}
+            </div>
+          )}
         </section>
       </div>
       <section className="panel">
@@ -722,7 +880,6 @@ export function PlayerView({
               }}
             />
           </label>
-          {minutesToggle}
           <div className="tabs">
             {["ALL", "FW", "MF", "DF", "GK"].map((v) => (
               <button
@@ -765,18 +922,29 @@ export function PlayerView({
                     </small>
                   </td>
                   <td>
-                    <span className="tag">{p.pos}</span>
+                    <span className="tag">
+                      {positionBucket(p) ?? "—"}
+                      {playerSubRole(p) ? ` · ${playerSubRole(p)}` : ""}
+                    </span>
                   </td>
-                  <td>{p.g}</td>
+                  <td>{p.g ?? "—"}</td>
                   <td>
-                    <Metric name="xG" value={p.xg}>
-                      {f(p.xg)}
-                    </Metric>
+                    {p.xg == null ? (
+                      "—"
+                    ) : (
+                      <Metric name="xG" value={p.xg}>
+                        {f(p.xg)}
+                      </Metric>
+                    )}
                   </td>
                   <td>
-                    <Metric name="xA" value={p.xa}>
-                      {f(p.xa)}
-                    </Metric>
+                    {p.xa == null ? (
+                      "—"
+                    ) : (
+                      <Metric name="xA" value={p.xa}>
+                        {f(p.xa)}
+                      </Metric>
+                    )}
                   </td>
                   <td>{p.minutes}</td>
                   <td>
@@ -786,6 +954,16 @@ export function PlayerView({
                           key={v}
                           className={
                             (v === "A" ? a : b) === p.id ? "picked" : ""
+                          }
+                          disabled={
+                            v === "B" &&
+                            positionBucket(p) !== positionBucket(pa)
+                          }
+                          title={
+                            v === "B" &&
+                            positionBucket(p) !== positionBucket(pa)
+                              ? "Player B must share Player A's position bucket."
+                              : undefined
                           }
                           onClick={() => choose(v, p.id)}
                         >
@@ -831,15 +1009,12 @@ export function PlayerView({
       </section>
       <p className="data-note">
         <Info size={14} />
-        {data.year === "2024"
-          ? "All six axes use recorded FBref player metrics."
-          : data.year !== "2025"
-            ? "Shot creation, recoveries, and missing progression statistics use directional proxies."
-            : "Progressive passes and shot creation use directional proxies; recoveries are observed."}{" "}
-        Per-90 rates use actual minutes played. Percentiles use same-season,
-        same-position peers with at least {qualified ? 900 : 90} minutes; tied
-        values share a midrank, rounded and capped at P99.
-        {!qualified ? " Rates from short appearances can be unstable." : ""}
+        Metrics are shown only when present in the selected season’s player
+        records. Counting stats are normalized by recorded minutes; comparison
+        and percentiles are restricted to the same position bucket and at least{" "}
+        {minMinutes} minutes. Lower-is-better defensive errors and fouls are
+        inverted only for percentile/similarity ranking; raw values remain
+        visible.
       </p>
     </>
   );
@@ -1240,10 +1415,14 @@ export function Methodology({ data }: { data: Season }) {
           : " All five completed archives use Understat expected points where available; missing values use the match xG Poisson distribution. xPts Δ is actual points minus expected points."),
     ],
     [
-      "Player scouting & tactical proxies",
+      "Player scouting & defensive data availability",
       data.availability?.players === false
-        ? "No 2026/27 player data is included until FBref/Understat season metrics are available. Scouting panels display Data pending; no previous-season player totals are copied into the live season."
-        : "The 2024/25 scouting archive uses observed FBref per-90 metrics on all six axes. Other archives use recorded Understat or FBref season totals. When event counts are missing, progression uses key passes and assists, creation uses shots and key passes, and recoveries use a position-and-minutes prior. The pipeline uses observed match PPDA, with a 12.0 neutral fallback for missing observations.",
+        ? "No 2026/27 player metrics are present. The radar and player list display Data pending rather than copying prior-season player records. The optional local canonical CSV/JSON import accepts reviewed FotMob or Statz AI exports; no vendor scraper runs. FBref has not updated its Opta advanced defensive fields since January 2026, so those stats are not inferred."
+        : "Player scouting is position-locked: forward, midfielder, defender, and goalkeeper profiles are compared only within their own cohort. Attacking and defensive fields are shown only when observed in a season source; missing metrics remain pending and are never imputed.",
+    ],
+    [
+      "Defensive Data Provenance",
+      "Counting stats from per-90 CSVs are converted back to season totals before storage; the scouting view then normalizes those totals by minutes. Percentages remain in their source 0–100 scale and are null when attempts are zero. Team/availability context is badged separately and excluded from radar and similarity vectors. The 2025/26 source lacks most Opta defensive columns after FBref's 20 January 2026 license change; only columns present in the local season file are shown. Missing tackles, clearances, blocks, aerial and zone fields are pending, not fabricated. The GitHub Actions workflow refreshes the 2026/27 match snapshot weekly; no 2026/27 player metrics are copied forward.",
     ],
     [
       "Model training & validation",
